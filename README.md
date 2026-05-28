@@ -2,33 +2,33 @@
 
 Lightweight user-space cooperative thread scheduler prototype in C.
 
-## Current Status
+## Current Project Status (v2)
 
-The current main branch is functional with the test harness in `main.c`.
+The active codebase is a **cooperative user-space thread scheduler prototype**. The core implementation resides in `tcb_v2.c` with its public API exposed in `tcb_v2.h`.
 
-Verified build and run commands:
+Currently, the scheduler operates cooperatively (threads must explicitly yield control), though the foundation for hardware preemption has been laid.
 
-Using Makefile:
+### Implemented Features
+* **Memory & State Initialization:** Custom heap allocator and scheduler queue initialization.
+* **Thread Management:** Creation of independent threads with distinct, isolated execution stacks.
+* **Queueing System:** FIFO `READY` queue management (`enqueue`/`dequeue`) for runnable threads.
+* **Context Switching:** Raw assembly-level context switching (`context_switch.S`) to freeze and restore CPU registers.
+* **Cooperative Multitasking:** Manual execution hand-off via `thread_yield()`.
+* **Lifecycle & Cleanup:** Zombie thread tagging and delayed resource reaping for completed threads.
 
-```bash
-make clean
-make
-./scheduler
-```
+### Test Entry Points
+* **`main.c`:** A "Ping/Pong" scheduler test. Spawns two threads, alternates their execution using a simulated interrupt handler, and reaps them upon completion.
+* **`test_v2.c`:** A lightweight yield test demonstrating thread creation and basic cooperative hand-offs via `thread_yield()`.
+* **Hardware Abstraction Layer (`hal.c` / `hal.h`):** Provides interrupt enable/disable toggles and a signal-based handler. Currently used to simulate timer interrupts.
 
-Using direct gcc:
+### Limitations & Roadmap
+This v2 prototype is actively evolving. The following features are **not yet implemented** in the current runnable path:
+* True timer-driven preemption (`SIGVTALRM` hardware interrupts).
+* Blocking/Waiting primitives (e.g., sleeping, mutexes, condition variables).
+* Priority scheduling enforcement (currently strict Round-Robin).
+* Production-level synchronization hardening.
 
-```bash
-gcc -Wall -g -o scheduler_test main.c src/tcb_v2.c context_switch.S
-./scheduler_test
-```
-
-Observed runtime behavior:
-- Two worker threads (`Ping` and `Pong`) alternate execution.
-- Threads voluntarily yield using `thread_yield()`.
-- Threads exit cleanly with `thread_exit_v2()`.
-- Zombie threads are reaped via `reap_zombies()`.
-- Program reaches completion message without crash.
+> **Note on Legacy Code:** The repository contains older material (`tcb.c` and earlier README revisions) describing a `ucontext`-based design. That documentation serves as historical context but does not reflect the active `v2` raw-assembly code path.
 
 ## What This Version Can Do
 

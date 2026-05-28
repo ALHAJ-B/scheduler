@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
-#include "src/tcb_v2.h" // Replace with your actual header filename
+#include "src/tcb_v2.h" 
+#include "components/hal.h"
+
 
 // --- Worker Function 1 ---
 void thread_ping(void) {
@@ -8,7 +10,7 @@ void thread_ping(void) {
         printf("[Ping] executing step %d...\n", i);
         
         // Voluntarily hand control back to the scheduler
-        thread_yield(); 
+        interrupts_handler(SIGVTALRM); // Simulate a timer interrupt to yield control
     }
     printf("[Ping] finished!\n");
     thread_exit_v2(0);
@@ -20,7 +22,7 @@ void thread_pong(void) {
         printf("    [Pong] executing step %d...\n", i);
         
         // Voluntarily hand control back to the scheduler
-        thread_yield(); 
+        interrupts_handler(SIGVTALRM); // Simulate a timer interrupt to yield control
     }
     printf("    [Pong] finished!\n");
     thread_exit_v2(0);
@@ -41,7 +43,7 @@ int main(void) {
     // Since main() is currently executing, yielding here should 
     // freeze main() and wake up the first thread in the READY queue.
     for (int i = 0; i < 10; i++) {
-        thread_yield();
+        interrupts_handler(SIGVTALRM);
         reap_zombies(); // Clean up any finished threads
     }
 

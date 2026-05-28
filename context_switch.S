@@ -227,3 +227,5 @@
 
 
 #endif
+
+    .section .note.GNU-stack,"",@progbits

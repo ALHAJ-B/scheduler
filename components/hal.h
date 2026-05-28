@@ -8,7 +8,8 @@
 void hardware_timer_init(void);
 void hardware_timer_handler(void);
 
-void interrupt_enable(void);
-void interrupt_disable(void);
+void interrupts_enable(void);
+void interrupts_disable(void);
+void interrupts_handler(int signum);
 
 #endif

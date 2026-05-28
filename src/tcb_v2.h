@@ -66,8 +66,6 @@ void thread_exit_v2(uint32_t exit_code);
 void thread_yield(void);
 void reap_zombies(void);
 
-void interrupt_handler(int signum);
-
 /* ========================= *
  * Allocator initialization  *
  * ========================= */

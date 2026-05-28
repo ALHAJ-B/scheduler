@@ -5,13 +5,13 @@
 #include <signal.h>
 #include <stdint.h>
 #include "../../os_programs/alloc_interface.h"
-#include "../../os_programs/allocator/allocator_helpers.h"
 #include "../../os_programs/allocator/allocator_helpers.c"
 #include "../../os_programs/allocator/allocator.c"
 #include "../../scheduler/cpu_context.h"
 #include "tcb_v2.h"
-// #include "../../scheduler/components/hal.h"
-#include "../components/hal.c"
+#include "../components/hal.h"
+
+extern void switch_context(cpu_context_t *old_context, cpu_context_t *new_context);
 
 tcb_t *thread_table[MAX_THREADS];
 int thread_count = 0;
@@ -81,8 +81,6 @@ tcb_t* dequeue(thread_queue_t *queue){
     return thread;
 }
 
-extern void switch_context(cpu_context_t *old_context, cpu_context_t *new_context);
-
 void scheduler_init(void){
     queue_init(&ready_queue);
     queue_init(&waiting_queue);
@@ -105,6 +103,7 @@ void scheduler_init(void){
 }
 
 tcb_t* create_thread( void (*function)(void), uint32_t priority){
+    interrupts_disable();
     if (thread_count >= MAX_THREADS){
         fprintf(stderr, "Maximum thread limit reached\n");
         return NULL;
@@ -160,6 +159,7 @@ tcb_t* create_thread( void (*function)(void), uint32_t priority){
 
     // add thread to ready queue
     enqueue(&ready_queue, thread);
+    interrupts_enable();
     return thread;
 }
 
@@ -211,9 +211,4 @@ void reap_zombies(void){
     }
 }
 
-void interrupt_handler(int signum){
-    //  policy switching logic
 
-
-    thread_yield();
-}

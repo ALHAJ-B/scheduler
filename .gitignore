@@ -2,6 +2,7 @@
 *.o
 scheduler
 scheduler_test
+mutex_test
 test_v2
 
 # Optional local binaries and temp outputs

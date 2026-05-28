@@ -29,6 +29,7 @@ typedef struct tcb {
     uintptr_t *stack;
     uint32_t exit_code;
     uint32_t time_slice;
+    uint64_t wake_up_time;
 
     thread_state_t state;
     cpu_context_t context;
@@ -43,11 +44,25 @@ typedef struct thread_queue {
     uint32_t count;
 } thread_queue_t;
 
+typedef struct mutex{
+    uint32_t locked;
+    uint32_t owner_tid;
+    thread_queue_t waiting_threads;
+} mutex_t;
+
 typedef struct scheduler_policy {
     void (*add_thread)(tcb_t *thread);
     tcb_t* (*get_next_thread)(void);
     void (*remove_thread)(tcb_t *thread);
 } scheduler_policy_t;
+
+/* ================================= *
+ *          MUTEX OPERATIONS         *
+ * ================================= */
+
+void mutex_init(mutex_t *mutex);
+void mutex_lock(mutex_t *mutex);
+void mutex_unlock(mutex_t *mutex);
 
 /* ================================= *
  *          QUEUE OPERATIONS         *
@@ -64,6 +79,8 @@ void scheduler_init(void);
 tcb_t* create_thread(void (*function)(void), uint32_t priority);
 void thread_exit_v2(uint32_t exit_code);
 void thread_yield(void);
+void thread_sleep(uint64_t ticks);
+void wake_sleeping_threads(void);
 void reap_zombies(void);
 
 /* ========================= *

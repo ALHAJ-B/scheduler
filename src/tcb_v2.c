@@ -52,7 +52,6 @@ void queue_init(thread_queue_t *queue){
 void enqueue(thread_queue_t *queue, tcb_t *thread){
     if (queue == NULL || thread == NULL) return;
 
-    interrupts_enable();
     thread->next = NULL;
     if (queue-> tail == NULL || queue-> count == 0) {
         queue ->head = thread;
@@ -62,13 +61,11 @@ void enqueue(thread_queue_t *queue, tcb_t *thread){
         queue->tail = thread;
     }
     queue->count++;
-    interrupts_disable();
 }
 
 tcb_t* dequeue(thread_queue_t *queue){
     if (queue == NULL || queue-> count == 0) return NULL;
 
-    interrupts_enable();
     tcb_t *thread = queue-> head;
     queue->head = thread-> next;
     if (queue->head == NULL){
@@ -76,9 +73,58 @@ tcb_t* dequeue(thread_queue_t *queue){
     }
     queue->count--;
     thread->next = NULL;
-
-    interrupts_disable();
     return thread;
+}
+
+void mutex_init(mutex_t *mutex){
+    if (mutex == NULL) return;
+    mutex->locked = 0;
+    mutex->owner_tid = 0;
+    queue_init(&mutex->waiting_threads);
+}
+
+void mutex_lock(mutex_t *mutex){
+    interrupts_disable();
+    if (mutex == NULL || current_thread == NULL) {
+        interrupts_enable();
+        return;
+    }
+
+    if (mutex->locked == 0){
+        mutex-> locked = 1;
+        mutex-> owner_tid = current_thread->tid;
+        interrupts_enable();
+        return;
+    } else {
+        current_thread->state = BLOCKED;
+        enqueue(&mutex->waiting_threads, (tcb_t *)current_thread);
+        thread_yield();
+    }
+}
+
+void mutex_unlock(mutex_t *mutex){
+    interrupts_disable();
+    if (mutex == NULL || current_thread == NULL) {
+        interrupts_enable();
+        return;
+    }
+
+    if (mutex->locked == 0 || mutex->owner_tid != current_thread->tid){
+        fprintf(stderr, "Error: Thread %u tried to unlock a mutex it doesn't own\n", current_thread->tid);
+        interrupts_enable();
+        return;
+    }
+
+    if (mutex->waiting_threads.count > 0){
+        tcb_t *next_thread = dequeue(&mutex->waiting_threads);
+        next_thread->state = READY;
+        mutex->owner_tid = next_thread->tid;
+        enqueue(&ready_queue, next_thread);
+    } else {
+        mutex->locked = 0;
+        mutex->owner_tid = 0;
+    }
+    interrupts_enable();
 }
 
 void scheduler_init(void){
@@ -106,12 +152,14 @@ tcb_t* create_thread( void (*function)(void), uint32_t priority){
     interrupts_disable();
     if (thread_count >= MAX_THREADS){
         fprintf(stderr, "Maximum thread limit reached\n");
+        interrupts_enable();
         return NULL;
     }
 
     tcb_t *thread = (tcb_t *)GlobalHeapAllocator.alloc(&GlobalHeapAllocator, sizeof(tcb_t));
     if (!thread){
         fprintf(stderr, "Failed to allocate memory for thread\n");
+        interrupts_enable();
         return NULL;
     }
 
@@ -119,6 +167,7 @@ tcb_t* create_thread( void (*function)(void), uint32_t priority){
     if (!stack_ptr){
         fprintf(stderr, "failed to allocate stack for thread\n");
         GlobalHeapAllocator.free(&GlobalHeapAllocator, thread);
+        interrupts_enable();
         return NULL;
     }
 
@@ -164,11 +213,17 @@ tcb_t* create_thread( void (*function)(void), uint32_t priority){
 }
 
 void thread_yield(void){
-    reap_zombies();
-    if (thread_count == 0 || current_thread == NULL || ready_queue.count == 0) return;
+    interrupts_disable();
+    if (thread_count == 0 || current_thread == NULL || ready_queue.count == 0) {
+        interrupts_enable();
+        return;
+    }
 
     tcb_t *next_thread = dequeue(&ready_queue);
-    if (next_thread == NULL) return;
+    if (next_thread == NULL) {
+        interrupts_enable();
+        return;
+    }
 
     tcb_t *prev_thread = (tcb_t *)current_thread;
     if (prev_thread->state == RUNNING){
@@ -177,9 +232,10 @@ void thread_yield(void){
     }
 
     next_thread->state = RUNNING;
-    current_thread = next_thread;
+    current_thread = next_thread;   
     switch_context(&prev_thread->context, &next_thread->context);
-
+    interrupts_enable(); 
+    reap_zombies();
 }
 
 void thread_exit_v2(uint32_t exit_code){
@@ -198,6 +254,7 @@ void thread_exit_v2(uint32_t exit_code){
 }
 
 void reap_zombies(void){
+    interrupts_disable();
     for (uint32_t i = 0; i < MAX_THREADS; i++){
         tcb_t *thread = thread_registry[i];
         if (thread != NULL && thread->state == ZOMBIE){
@@ -207,6 +264,36 @@ void reap_zombies(void){
             }
             GlobalHeapAllocator.free(&GlobalHeapAllocator, thread);
             thread_registry[i] = NULL;
+        }
+    }
+    interrupts_enable();
+}
+
+void thread_sleep(uint64_t ticks){
+    interrupts_disable();
+    if (current_thread == NULL) {
+        interrupts_enable();
+        return;
+    }
+    current_thread->wake_up_time = system_ticks + ticks;
+    current_thread->state = SLEEPING;
+    enqueue(&sleeping_queue, (tcb_t *)current_thread);
+
+    interrupts_enable();
+    thread_yield();
+}
+
+void wake_sleeping_threads(void){
+    uint64_t current_time = system_ticks;
+    uint32_t count = sleeping_queue.count;
+
+    for (uint32_t i = 0; i < count && current_thread != NULL; i++){
+        tcb_t *thread = dequeue(&sleeping_queue);
+        if (thread->wake_up_time <= current_time){
+            thread->state = READY;
+            enqueue(&ready_queue, thread);
+        } else {
+            enqueue(&sleeping_queue, thread);   
         }
     }
 }

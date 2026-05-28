@@ -1,68 +1,152 @@
-# Scheduler (Current Main Branch)
+# Scheduler
 
-Lightweight user-space cooperative thread scheduler prototype in C.
+A small C thread-scheduler prototype that currently runs as a cooperative user-space scheduler with a raw-assembly context switch path and an experimental timer-based preemption layer.
 
-## Current Project Status (v2)
+## Current Status
 
-The active codebase is a **cooperative user-space thread scheduler prototype**. The core implementation resides in `tcb_v2.c` with its public API exposed in `tcb_v2.h`.
+The active implementation lives in `src/tcb_v2.c` and is described by `src/tcb_v2.h`.
 
-Currently, the scheduler operates cooperatively (threads must explicitly yield control), though the foundation for hardware preemption has been laid.
+The current codebase can:
+- initialize the custom heap allocator used by the scheduler
+- create threads with isolated stacks
+- enqueue and dequeue runnable threads with a FIFO ready queue
+- switch execution using the assembly routine in `context_switch.S`
+- cooperatively hand off execution with `thread_yield()`
+- mark finished threads as zombies and free them later
+- run a mutex stress test with preemption enabled through `components/hal.c`
 
-### Implemented Features
-* **Memory & State Initialization:** Custom heap allocator and scheduler queue initialization.
-* **Thread Management:** Creation of independent threads with distinct, isolated execution stacks.
-* **Queueing System:** FIFO `READY` queue management (`enqueue`/`dequeue`) for runnable threads.
-* **Context Switching:** Raw assembly-level context switching (`context_switch.S`) to freeze and restore CPU registers.
-* **Cooperative Multitasking:** Manual execution hand-off via `thread_yield()`.
-* **Lifecycle & Cleanup:** Zombie thread tagging and delayed resource reaping for completed threads.
+The codebase is still evolving, so there are a few limitations and rough edges documented below.
 
-### Test Entry Points
-* **`main.c`:** A "Ping/Pong" scheduler test. Spawns two threads, alternates their execution using a simulated interrupt handler, and reaps them upon completion.
-* **`test_v2.c`:** A lightweight yield test demonstrating thread creation and basic cooperative hand-offs via `thread_yield()`.
-* **Hardware Abstraction Layer (`hal.c` / `hal.h`):** Provides interrupt enable/disable toggles and a signal-based handler. Currently used to simulate timer interrupts.
+## What Is Implemented
 
-### Limitations & Roadmap
-This v2 prototype is actively evolving. The following features are **not yet implemented** in the current runnable path:
-* True timer-driven preemption (`SIGVTALRM` hardware interrupts).
-* Blocking/Waiting primitives (e.g., sleeping, mutexes, condition variables).
-* Priority scheduling enforcement (currently strict Round-Robin).
-* Production-level synchronization hardening.
+### Memory and Scheduler State
+- `init_allocator()` creates and installs the global heap state.
+- `scheduler_init()` creates the main thread record and initializes the ready, waiting, and sleeping queues.
+- Thread control blocks are stored in `thread_registry`.
 
-> **Note on Legacy Code:** The repository contains older material (`tcb.c` and earlier README revisions) describing a `ucontext`-based design. That documentation serves as historical context but does not reflect the active `v2` raw-assembly code path.
+### Thread Creation and Lifecycle
+- `create_thread()` allocates a `tcb_t`, allocates a private stack, and initializes the CPU context for the target architecture.
+- `thread_exit_v2()` marks the current thread as `ZOMBIE`, records an exit code, and yields control.
+- `reap_zombies()` frees completed thread stacks and thread records after they are no longer running.
 
-## What This Version Can Do
+### Scheduling
+- `enqueue()` and `dequeue()` provide FIFO queue management for runnable threads.
+- `thread_yield()` performs cooperative scheduling by switching to the next ready thread.
+- `thread_sleep()` moves the current thread to the sleeping queue until its wake-up tick is reached.
+- `wake_sleeping_threads()` moves expired sleeping threads back to the ready queue.
 
-- Initialize allocator and scheduler state (`init_allocator`, `scheduler_init`).
-- Create threads with dedicated stacks (`create_thread`).
-- Perform context switching via assembly trampoline (`switch_context` in `context_switch.S`).
-- Cooperative scheduling using explicit yields (`thread_yield`).
-- Track and clean up finished threads (`thread_exit_v2`, `reap_zombies`).
+### Synchronization
+- `mutex_init()`, `mutex_lock()`, and `mutex_unlock()` provide a simple mutex wrapper with a waiting queue.
+- The mutex implementation is integrated with the scheduler queues so blocked threads can be resumed later.
 
-## What This Version Is Not Yet
+### Preemption Support
+- `components/hal.c` installs a `SIGVTALRM` handler and timer setup using `setitimer()`.
+- `interrupts_disable()` and `interrupts_enable()` block and unblock the timer signal.
+- `interrupts_handler()` increments the tick counter, wakes sleeping threads, and yields when the timer fires.
 
-- Not preemptive yet (no timer-driven forced context switch).
-- No blocking/wait primitives implemented for real synchronization workflows.
-- No priority-aware policy enforcement beyond storing priority in TCB.
-- No production hardening yet (signal-safety, robust teardown, stress coverage).
+## Test Entry Points
 
-## Core Files
+### `main.c`
+A Ping/Pong scheduler demo.
+- initializes the allocator and scheduler
+- creates two worker threads
+- alternates execution through simulated timer interrupts
+- reaps the worker threads when they exit
 
-- `main.c`: current functional test driver.
-- `src/tcb_v2.c`: scheduler/thread lifecycle implementation.
-- `src/tcb_v2.h`: TCB and scheduler interface.
-- `context_switch.S`: low-level register/context switching.
-- `cpu_context.h`: CPU context layout.
+### `mutex_test.c`
+A stress test for the mutex and scheduling path.
+- creates two worker threads that repeatedly increment a shared counter
+- uses a mutex to protect the critical section
+- starts the timer handler path through `hardware_timer_init()`
+- checks that the final counter value matches the expected total
 
-## Notes
+### `src/test_v2.c`
+A lightweight cooperative test.
+- creates two threads
+- yields manually between them
+- demonstrates the basic v2 scheduling API
 
-- Linker may show a GNU stack warning for `context_switch.S`:
-  - `missing .note.GNU-stack section implies executable stack`
-- This warning does not prevent current execution, but should be fixed before release by adding the proper `.note.GNU-stack` section in assembly.
+## Build and Run
 
-## Quick Wrap Checklist
+The direct compile path is the most reliable verified command for the current tree:
 
-Before tagging a wrap-up milestone:
-1. Add minimal automated run test (build + expected output check).
-2. Document intended next step (preemption path and target timeline).
-3. Fix GNU stack note in assembly for cleaner toolchain output.
-4. Freeze interfaces in `src/tcb_v2.h` for downstream users.
+```bash
+gcc -Wall -Wextra -g -I../os_programs -Isrc -o scheduler_test main.c src/tcb_v2.c components/hal.c context_switch.S
+./scheduler_test
+```
+
+For the mutex stress test:
+
+```bash
+gcc -Wall -Wextra -g -I../os_programs -Isrc -o mutex_test mutex_test.c src/tcb_v2.c components/hal.c context_switch.S
+./mutex_test
+```
+
+If your local `Makefile` is in sync with the current v2 layout, it should build the same object set. If it still references older headers or object files, update it to match the current source tree before relying on it.
+
+## Expected Runtime Behavior
+
+### Scheduler Demo
+You should see alternating Ping/Pong output, thread exit messages, zombie reaping, and a final completion message.
+
+### Mutex Stress Test
+You should see both worker threads start, complete their counters, and report:
+- the expected final count
+- the actual final count
+- a success message when the mutex protects the shared counter correctly
+
+## Current Architecture
+
+```mermaid
+flowchart TD
+    A[main.c or mutex_test.c] --> B[init_allocator()]
+    B --> C[scheduler_init()]
+    C --> D[create_thread()]
+    D --> E[ready_queue]
+    E --> F[thread_yield()]
+    F --> G[switch_context()]
+    G --> H[worker thread]
+    H --> I[thread_exit_v2()]
+    I --> J[reap_zombies()]
+    K[hardware_timer_init()] --> L[SIGVTALRM handler]
+    L --> F
+```
+
+## Important Files
+
+- `src/tcb_v2.c`: thread lifecycle, queues, mutexes, sleeping, zombie cleanup
+- `src/tcb_v2.h`: public v2 scheduler API and types
+- `components/hal.c`: timer signal setup and interrupt masking helpers
+- `components/hal.h`: HAL declarations
+- `context_switch.S`: architecture-specific context switch assembly
+- `cpu_context.h`: CPU register layout used by the context switch
+- `main.c`: Ping/Pong demo
+- `mutex_test.c`: mutex stress test
+- `src/test_v2.c`: small cooperative yield test
+- `src/depreciated/tcb.c`: older ucontext-based implementation kept as reference
+- `src/tcb_v2_compat.c`: compatibility layer for the older v1-style API
+
+## Known Limitations
+
+- The scheduler is still largely cooperative in practice even though the timer path exists.
+- Preemption support is experimental and still sensitive to signal masking and critical-section handling.
+- Blocking primitives like condition variables are not implemented.
+- Priority scheduling is stored in the TCB, but the current policy is effectively round-robin/FIFO.
+- The project still includes some historical and compatibility code paths that are not the primary execution path.
+
+## Notes on the Assembly Path
+
+`context_switch.S` is responsible for saving and restoring CPU context.
+
+When building assembly objects, make sure the file includes the GNU stack note section so the linker does not warn about an executable stack:
+
+```asm
+.section .note.GNU-stack,"",@progbits
+```
+
+## Suggested Next Steps
+
+1. Factor the scheduler into cleaner modules so the allocator, queueing, and timer paths are separated.
+2. Add a small automated regression test for the Ping/Pong demo and the mutex stress test.
+3. Tighten interrupt masking and the preemption path so timer-driven scheduling is fully deterministic.
+4. Remove or quarantine the historical compatibility layer once the v2 API is the only supported path.

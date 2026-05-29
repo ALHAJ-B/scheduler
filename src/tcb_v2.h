@@ -11,6 +11,7 @@
 #define TCB_V2_H
 #define STACK_SIZE 8192
 #define MAX_THREADS 64
+#define MAILBOX_SIZE 256
 
 typedef enum {
     NEW,
@@ -56,6 +57,22 @@ typedef struct scheduler_policy {
     void (*remove_thread)(tcb_t *thread);
 } scheduler_policy_t;
 
+typedef struct cond {
+    thread_queue_t waiting_threads;
+} cond_t;
+
+typedef struct mailbox {
+    void *buffer[MAILBOX_SIZE];
+    int head;
+    int tail;
+    int count;
+
+    mutex_t mutex;
+    cond_t waiting_for_message_cond; // waiting for a message to receive
+    cond_t waiting_for_space_cond; // waiting for space to send
+} mailbox_t;
+
+
 /* ================================= *
  *          MUTEX OPERATIONS         *
  * ================================= */
@@ -82,10 +99,21 @@ void thread_yield(void);
 void thread_sleep(uint64_t ticks);
 void wake_sleeping_threads(void);
 void reap_zombies(void);
+void thread_join(uint32_t tid);
 
 /* ========================= *
  * Allocator initialization  *
  * ========================= */
 void init_allocator(void);
+
+void cond_init (cond_t *cond);
+void cond_wait (cond_t *cond, mutex_t *mutex);
+void cond_signal (cond_t *cond);
+void cond_broadcast (cond_t *cond);
+
+void mailbox_init(mailbox_t *mb);
+void mailbox_send(mailbox_t *mb, int message);
+int mailbox_receive(mailbox_t *mb);
+
 
 #endif // TCB_V2_H

@@ -4,6 +4,8 @@ scheduler
 scheduler_test
 mutex_test
 test_v2
+cond_test
+unified_test
 
 # Optional local binaries and temp outputs
 *.out

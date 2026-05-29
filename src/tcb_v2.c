@@ -28,6 +28,8 @@ thread_queue_t waiting_queue = {NULL, NULL, 0};
 thread_queue_t sleeping_queue = {NULL, NULL, 0};
 
 scheduler_policy_t scheduler_policy;
+mutex_t registry_mutex;
+cond_t death_cond_queue;
 
 volatile uint32_t scheduler_lock = 0;
 
@@ -241,15 +243,14 @@ void thread_yield(void){
 void thread_exit_v2(uint32_t exit_code){
     if (current_thread == NULL) return;
 
+    mutex_lock(&registry_mutex);
     current_thread->state = ZOMBIE;
     current_thread->exit_code = exit_code;
-    printf("Thread %u exited with code %u\n", current_thread->tid, exit_code);
+    
+    cond_broadcast(&death_cond_queue); 
+    mutex_unlock(&registry_mutex);
 
-    thread_yield();
-    printf("Thread %u: should never reach here after exit\n", current_thread->tid);
-    while(1) {
-        // Infinite loop to prevent returning to a non-existent context
-    }
+    thread_yield(); // Goodbye forever
 
 }
 
@@ -283,6 +284,40 @@ void thread_sleep(uint64_t ticks){
     thread_yield();
 }
 
+void thread_join(uint32_t tid){
+    interrupts_disable();
+    if (current_thread == NULL || tid >= MAX_THREADS) {
+        interrupts_enable();
+        return;
+    }
+    mutex_lock(&registry_mutex);
+    tcb_t *target = NULL;
+    int target_index = -1;
+
+    for (int i = 0; i< MAX_THREADS; i++){
+        if (thread_registry[i] != NULL && thread_registry[i]->tid ==tid){
+            target = thread_registry[i];
+            target_index = i;
+            break;
+        }  
+    }
+    if (target == NULL){ // thread doesnt exist or already reaped
+        interrupts_enable();
+        return;
+    }
+
+    while (target->state != ZOMBIE){
+        cond_wait(&death_cond_queue, &registry_mutex);
+    }
+    if (target->stack != NULL){
+        GlobalHeapAllocator.free(&GlobalHeapAllocator, target->stack);
+    }
+    GlobalHeapAllocator.free(&GlobalHeapAllocator, target);
+    thread_registry[target_index] = NULL;
+    mutex_unlock(&registry_mutex);
+    interrupts_enable();
+}
+
 void wake_sleeping_threads(void){
     uint64_t current_time = system_ticks;
     uint32_t count = sleeping_queue.count;
@@ -298,4 +333,95 @@ void wake_sleeping_threads(void){
     }
 }
 
+void cond_init(cond_t *cond){
+    if (cond == NULL) return;
+    queue_init(&cond->waiting_threads);
+}
 
+void cond_wait(cond_t *cond, mutex_t *mutex){
+    interrupts_disable();
+    if (cond == NULL || mutex == NULL){
+        interrupts_enable();
+        return;
+    }
+
+    if (mutex->waiting_threads.count > 0 ){
+        tcb_t *next_thread = dequeue(&mutex->waiting_threads);
+        next_thread->state = READY;
+        enqueue(&ready_queue, next_thread);
+    } else {
+        mutex->locked = 0;
+        mutex->owner_tid = 0;
+    }
+
+    thread_yield();
+    mutex_lock(mutex);
+    
+}
+
+void cond_signal(cond_t *cond){
+    interrupts_disable();
+    if (cond == NULL){
+        interrupts_enable();
+        return;
+    }
+    if (cond->waiting_threads.count > 0){
+        tcb_t *thread = dequeue(&cond->waiting_threads);
+        thread->state = READY;
+        enqueue(&ready_queue, thread);
+    }
+    interrupts_enable();
+}
+
+void cond_broadcast(cond_t *cond){
+    interrupts_disable();
+    if (cond == NULL){
+        interrupts_enable();
+        return;
+    }
+    while (cond->waiting_threads.count > 0){
+        tcb_t *thread = dequeue(&cond->waiting_threads);
+        thread->state = READY;
+        enqueue(&ready_queue, thread);
+    }
+    interrupts_enable();
+}
+
+void mailbox_init(mailbox_t *mb){
+    if (mb == NULL) return;
+    mb->head = 0;
+    mb->tail = 0;
+    mb->count = 0;
+    mutex_init(&mb->mutex);
+    cond_init(&mb->waiting_for_message_cond);
+    cond_init(&mb->waiting_for_space_cond);
+}
+
+void mailbox_send(mailbox_t *mb, int message){
+    if (mb == NULL) return;
+
+    mutex_lock(&mb->mutex);
+    while (mb->count == MAILBOX_SIZE){
+        cond_wait(&mb->waiting_for_space_cond, &mb->mutex);
+    }
+    mb->buffer[mb->tail] = (void *)(uintptr_t)message;
+    mb->tail = (mb->tail + 1) % MAILBOX_SIZE;
+    mb->count++;
+    cond_signal(&mb->waiting_for_message_cond);
+    mutex_unlock(&mb->mutex);
+}
+
+int mailbox_receive(mailbox_t *mb){
+    if (mb == NULL) return -1;
+
+    mutex_lock(&mb->mutex);
+    while (mb->count == 0){
+        cond_wait(&mb->waiting_for_message_cond, &mb->mutex);
+    }
+    int message = (int)(uintptr_t)mb->buffer[mb->head];
+    mb->head = (mb->head + 1) % MAILBOX_SIZE;
+    mb->count--;
+    cond_signal(&mb->waiting_for_space_cond);
+    mutex_unlock(&mb->mutex);
+    return message;
+}

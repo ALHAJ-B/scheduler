@@ -23,7 +23,8 @@ volatile tcb_t *current_thread = NULL;
 tcb_t ideal_thread = {0};
 tcb_t *thread_registry[MAX_THREADS] = {NULL};
 
-thread_queue_t ready_queue = {NULL, NULL, 0};
+// thread_queue_t ready_queue = {NULL, NULL, 0};
+thread_queue_t ready_queues[MAX_PRIORITIES];
 thread_queue_t waiting_queue = {NULL, NULL, 0};
 thread_queue_t sleeping_queue = {NULL, NULL, 0};
 
@@ -63,6 +64,14 @@ void enqueue(thread_queue_t *queue, tcb_t *thread){
         queue->tail = thread;
     }
     queue->count++;
+}
+
+void enqueue_ready(tcb_t *thread) {
+    int p = thread->priority;
+    if (p >= MAX_PRIORITIES) p = MAX_PRIORITIES - 1;
+    if (p < 0) p = 0;
+
+    enqueue(&ready_queues[p], thread);
 }
 
 tcb_t* dequeue(thread_queue_t *queue){
@@ -121,7 +130,8 @@ void mutex_unlock(mutex_t *mutex){
         tcb_t *next_thread = dequeue(&mutex->waiting_threads);
         next_thread->state = READY;
         mutex->owner_tid = next_thread->tid;
-        enqueue(&ready_queue, next_thread);
+        // enqueue(&ready_queue, next_thread);
+        enqueue_ready(next_thread);
     } else {
         mutex->locked = 0;
         mutex->owner_tid = 0;
@@ -130,7 +140,9 @@ void mutex_unlock(mutex_t *mutex){
 }
 
 void scheduler_init(void){
-    queue_init(&ready_queue);
+    for (int i = 0; i < MAX_PRIORITIES; i++) {
+        queue_init(&ready_queues[i]);
+    }
     queue_init(&waiting_queue);
     queue_init(&sleeping_queue);
 
@@ -172,6 +184,7 @@ tcb_t* create_thread( void (*function)(void), uint32_t priority){
         interrupts_enable();
         return NULL;
     }
+    
 
     memset(&thread->context, 0, sizeof(cpu_context_t));
     uintptr_t stack_top = (uintptr_t)stack_ptr + STACK_SIZE;
@@ -179,27 +192,30 @@ tcb_t* create_thread( void (*function)(void), uint32_t priority){
 
     thread->state = READY;
     thread->stack = (uintptr_t *)stack_ptr;
-    thread->priority = priority;
+    thread->priority = MAX_PRIORITIES - 1;
+    thread->ticks_left = TIME_ALLOTMENTS[thread->priority];
     thread->tid = thread_count;
+    thread->base_stack = (uintptr_t *)stack_ptr;
+    thread->entry_point = function;
 
     #if defined(__x86_64__)
         thread->context.rsp = stack_top;
-        thread->context.rip = (uintptr_t)function;
+        thread->context.rip = (uintptr_t)kernel_thread_wrapper;
         thread->context.rflags = 0x202; // Set the interrupt flag
 
     #elif defined(__i386__)
         thread->context.esp = stack_top;
-        thread->context.eip = (uintptr_t)function;
+        thread->context.eip = (uintptr_t)kernel_thread_wrapper;
         thread->context.eflags = 0x202; // Set the interrupt flag
 
     #elif defined(__arm__) && !defined(__aarch64__)
         thread->context.sp = stack_top;
-        thread->context.pc = (uintptr_t)function;
+        thread->context.pc = (uintptr_t)kernel_thread_wrapper;
         thread->context.cpsr = 0x10; // User mode
 
     #elif defined(__aarch64__)
         thread->context.sp = stack_top;
-        thread->context.pc = (uintptr_t)function;
+        thread->context.pc = (uintptr_t)kernel_thread_wrapper;
         // No specific flags needed for AArch64 in this context
     #else
     #error "Unsupported architecture"
@@ -209,49 +225,72 @@ tcb_t* create_thread( void (*function)(void), uint32_t priority){
     thread_count++;
 
     // add thread to ready queue
-    enqueue(&ready_queue, thread);
+    // enqueue(&ready_queue, thread);
+    enqueue_ready(thread);
     interrupts_enable();
     return thread;
 }
 
 void thread_yield(void){
     interrupts_disable();
-    if (thread_count == 0 || current_thread == NULL || ready_queue.count == 0) {
+
+    // 1. Edge case safety (Removed ready_queue.count check since it's an array now)
+    if (thread_count == 0 || current_thread == NULL) {
         interrupts_enable();
         return;
     }
 
-    tcb_t *next_thread = dequeue(&ready_queue);
-    if (next_thread == NULL) {
-        interrupts_enable();
-        return;
-    }
+    // tcb_t *prev_thread = current_thread;
+    tcb_t *prev_thread = (tcb_t *)(uintptr_t)current_thread;
 
-    tcb_t *prev_thread = (tcb_t *)current_thread;
+    // 2. Put the current thread away FIRST (Fixes duplicate pointer bug)
     if (prev_thread->state == RUNNING){
         prev_thread->state = READY;
-        enqueue(&ready_queue, prev_thread);
+        enqueue_ready(prev_thread);
     }
 
-    next_thread->state = RUNNING;
-    current_thread = next_thread;   
-    switch_context(&prev_thread->context, &next_thread->context);
+    // 3. Search for the VIP (Fixes inverted loop bug)
+    tcb_t *next_thread = NULL;
+    for (int i = MAX_PRIORITIES - 1; i >= 0; i--) {
+        if (ready_queues[i].count > 0) {
+            next_thread = dequeue(&ready_queues[i]);
+            break;
+        }
+    }
+
+    // 4. Edge Case: If EVERYTHING is completely empty (all threads blocked)
+    if (next_thread == NULL) {
+        next_thread = prev_thread; 
+    }
+
+    // 5. Execute the Switch
+    if (prev_thread != next_thread) {
+        next_thread->state = RUNNING;
+        current_thread = next_thread;   
+        switch_context(&prev_thread->context, &next_thread->context);
+    } else {
+        // If we picked ourselves up again, just keep running
+        current_thread->state = RUNNING;
+    }
+
     interrupts_enable(); 
-    reap_zombies();
+    // reap_zombies() removed! Let the main loop handle garbage collection.
 }
 
-void thread_exit_v2(uint32_t exit_code){
-    if (current_thread == NULL) return;
-
+void thread_exit_v2(uint32_t exit_code) {
+    interrupts_disable(); // Shield the exit process!
     mutex_lock(&registry_mutex);
+    
     current_thread->state = ZOMBIE;
     current_thread->exit_code = exit_code;
     
-    cond_broadcast(&death_cond_queue); 
+    cond_broadcast(&death_cond_queue); // Wake up anyone waiting on this thread to die
+    
     mutex_unlock(&registry_mutex);
-
-    thread_yield(); // Goodbye forever
-
+    
+    // DO NOT ENABLE INTERRUPTS HERE.
+    // We are a zombie now. We let thread_yield safely bury us forever.
+    thread_yield(); 
 }
 
 void reap_zombies(void){
@@ -260,11 +299,12 @@ void reap_zombies(void){
         tcb_t *thread = thread_registry[i];
         if (thread != NULL && thread->state == ZOMBIE){
             printf("Reaping thread %u with exit code %u\n", thread->tid, thread->exit_code);
-            if (thread->stack != NULL) {
-                GlobalHeapAllocator.free(&GlobalHeapAllocator, thread->stack);
+            if (thread->base_stack != NULL) {
+                GlobalHeapAllocator.free(&GlobalHeapAllocator, thread->base_stack);
             }
             GlobalHeapAllocator.free(&GlobalHeapAllocator, thread);
             thread_registry[i] = NULL;
+            thread_count--;
         }
     }
     interrupts_enable();
@@ -284,38 +324,42 @@ void thread_sleep(uint64_t ticks){
     thread_yield();
 }
 
-void thread_join(uint32_t tid){
-    interrupts_disable();
-    if (current_thread == NULL || tid >= MAX_THREADS) {
-        interrupts_enable();
-        return;
-    }
+void thread_join(uint32_t target_tid) {
+    interrupts_disable(); // Shield the management process
     mutex_lock(&registry_mutex);
+
     tcb_t *target = NULL;
     int target_index = -1;
 
-    for (int i = 0; i< MAX_THREADS; i++){
-        if (thread_registry[i] != NULL && thread_registry[i]->tid ==tid){
+    for (int i = 0; i < MAX_THREADS; i++) {
+        if (thread_registry[i] != NULL && thread_registry[i]->tid == target_tid) {
             target = thread_registry[i];
             target_index = i;
             break;
-        }  
+        }
     }
-    if (target == NULL){ // thread doesnt exist or already reaped
+
+    if (target == NULL) {
+        mutex_unlock(&registry_mutex);
         interrupts_enable();
         return;
     }
 
-    while (target->state != ZOMBIE){
+    while (target->state != ZOMBIE) {
         cond_wait(&death_cond_queue, &registry_mutex);
     }
-    if (target->stack != NULL){
-        GlobalHeapAllocator.free(&GlobalHeapAllocator, target->stack);
+
+    // --- REAPING AND CURE FOR THE LEAK ---
+    if (target->base_stack != NULL) {
+        GlobalHeapAllocator.free(&GlobalHeapAllocator, target->base_stack);
     }
     GlobalHeapAllocator.free(&GlobalHeapAllocator, target);
     thread_registry[target_index] = NULL;
+    
+    thread_count--; // <--- THIS PREVENTS THE HEAP COLLISION
+
     mutex_unlock(&registry_mutex);
-    interrupts_enable();
+    interrupts_enable(); // Re-enable only when completely done
 }
 
 void wake_sleeping_threads(void){
@@ -326,11 +370,40 @@ void wake_sleeping_threads(void){
         tcb_t *thread = dequeue(&sleeping_queue);
         if (thread->wake_up_time <= current_time){
             thread->state = READY;
-            enqueue(&ready_queue, thread);
+            // enqueue(&ready_queue, thread);
+            enqueue_ready(thread);
         } else {
             enqueue(&sleeping_queue, thread);   
         }
     }
+}
+
+void boost_threads(void) {
+    for (int i = 0; i < MAX_PRIORITIES - 1; i++) {
+        
+        while (ready_queues[i].count > 0) {
+            // Pull them out of the low-priority line
+            tcb_t *thread = dequeue(&ready_queues[i]);
+            
+            // Give them the VIP treatment
+            thread->priority = MAX_PRIORITIES - 1;
+            thread->ticks_left = TIME_ALLOTMENTS[thread->priority];
+            
+            // Put them into the top-tier queue
+            // enqueue(&ready_queues[MAX_PRIORITIES - 1], thread);
+            enqueue_ready(thread);
+        }
+    }
+}
+
+void kernel_thread_wrapper(void) {
+
+    interrupts_enable();
+    if (current_thread->entry_point != NULL) {
+        current_thread->entry_point();
+    }
+
+    thread_exit_v2(0);
 }
 
 void cond_init(cond_t *cond){
@@ -348,7 +421,8 @@ void cond_wait(cond_t *cond, mutex_t *mutex){
     if (mutex->waiting_threads.count > 0 ){
         tcb_t *next_thread = dequeue(&mutex->waiting_threads);
         next_thread->state = READY;
-        enqueue(&ready_queue, next_thread);
+        // enqueue(&ready_queue, next_thread);
+        enqueue_ready(next_thread);
     } else {
         mutex->locked = 0;
         mutex->owner_tid = 0;
@@ -368,7 +442,8 @@ void cond_signal(cond_t *cond){
     if (cond->waiting_threads.count > 0){
         tcb_t *thread = dequeue(&cond->waiting_threads);
         thread->state = READY;
-        enqueue(&ready_queue, thread);
+        // enqueue(&ready_queue, thread);
+        enqueue_ready(thread);
     }
     interrupts_enable();
 }
@@ -382,7 +457,8 @@ void cond_broadcast(cond_t *cond){
     while (cond->waiting_threads.count > 0){
         tcb_t *thread = dequeue(&cond->waiting_threads);
         thread->state = READY;
-        enqueue(&ready_queue, thread);
+        // enqueue(&ready_queue, thread);
+        enqueue_ready(thread);
     }
     interrupts_enable();
 }

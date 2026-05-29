@@ -9,9 +9,11 @@
 
 #ifndef TCB_V2_H
 #define TCB_V2_H
+#define MAX_PRIORITIES 5
 #define STACK_SIZE 8192
-#define MAX_THREADS 64
+#define MAX_THREADS 1000000
 #define MAILBOX_SIZE 256
+static const int TIME_ALLOTMENTS[MAX_PRIORITIES] = {16, 8, 4, 2, 1};
 
 typedef enum {
     NEW,
@@ -30,7 +32,10 @@ typedef struct tcb {
     uintptr_t *stack;
     uint32_t exit_code;
     uint32_t time_slice;
+    uint32_t ticks_left;
     uint64_t wake_up_time;
+    uintptr_t *base_stack; // For debugging and cleanup
+    void (*entry_point)(void);
 
     thread_state_t state;
     cpu_context_t context;
@@ -86,6 +91,7 @@ void mutex_unlock(mutex_t *mutex);
  * ================================= */
 void queue_init(thread_queue_t *queue); // Initialize the queue
 void enqueue(thread_queue_t *queue, tcb_t *thread); // Add thread to the end of the queue
+void enqueue_ready(tcb_t *thread); // Add thread to the appropriate ready queue based on priority
 tcb_t* dequeue(thread_queue_t *queue); // Remove and return the thread at the front of the queue
 // void queue_remove(thread_queue_t *queue, tcb_t *thread); 
 
@@ -100,11 +106,13 @@ void thread_sleep(uint64_t ticks);
 void wake_sleeping_threads(void);
 void reap_zombies(void);
 void thread_join(uint32_t tid);
+void boost_threads(void);
 
 /* ========================= *
  * Allocator initialization  *
  * ========================= */
 void init_allocator(void);
+void kernel_thread_wrapper(void);
 
 void cond_init (cond_t *cond);
 void cond_wait (cond_t *cond, mutex_t *mutex);

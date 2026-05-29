@@ -34,6 +34,7 @@ void hardware_timer_init(void){
 
     setitimer(ITIMER_VIRTUAL, &timer, NULL);
 }
+
 void interrupts_disable(void) {
     sigset_t set;
     sigemptyset(&set);
@@ -52,8 +53,25 @@ void interrupts_handler(int signum){
     if (signum == SIGVTALRM){
         interrupts_disable();
         system_ticks++;
+
+        if (system_ticks % 20 == 0) {
+            boost_threads();
+        }
         wake_sleeping_threads();
-        interrupts_enable();
-        thread_yield();
-    } else { fprintf(stderr, "Unknown signal received: %d\n", signum);  }
+
+    } else { 
+        fprintf(stderr, "Unknown signal received: %d\n", signum); 
+    }
+
+    if (current_thread != NULL && current_thread->state == RUNNING){
+        current_thread->ticks_left--;
+        if (current_thread->ticks_left <= 0){
+
+            if (current_thread->priority > 0) {
+                current_thread->priority--;
+            }
+            current_thread->ticks_left = TIME_ALLOTMENTS[current_thread->priority];
+        }
+    }
+    thread_yield();
 }

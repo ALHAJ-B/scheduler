@@ -1,36 +1,49 @@
 CC := gcc
-CFLAGS := -Wall -Wextra -g -I../os_programs -Isrc
+CFLAGS := -Wall -Wextra -g -I. -I../os_programs -Isrc -Icomponents
 LDFLAGS := -lpthread
 
-TARGET := scheduler
-SOURCES := main.c src/tcb_v2.c ../os_programs/allocator/allocator.c ../os_programs/allocator/allocator_helpers.c
-HEADERS := src/tcb_v2.h ../os_programs/alloc_interface.h
-OBJECTS := main.o tcb_v2.o context_switch.o
+BIN_DIR := bin
+BUILD_DIR := build
 
-all: $(TARGET)
+TARGET := $(BIN_DIR)/scheduler
+KERNAL_TEST := $(BIN_DIR)/kernal_test
+
+all: dirs $(TARGET)
+
+dirs:
+	@mkdir -p $(BIN_DIR) $(BUILD_DIR)
+
+OBJECTS := $(BUILD_DIR)/main.o $(BUILD_DIR)/tcb_v2.o $(BUILD_DIR)/context_switch.o
+KERNAL_TEST_OBJS := $(BUILD_DIR)/kernal_test.o $(BUILD_DIR)/tcb_v2.o $(BUILD_DIR)/hal.o $(BUILD_DIR)/context_switch.o
 
 $(TARGET): $(OBJECTS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-main.o: main.c $(HEADERS)
+$(KERNAL_TEST): $(KERNAL_TEST_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+$(BUILD_DIR)/%.o: %.c | dirs
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-tcb_v2.o: src/tcb_v2.c $(HEADERS)
+$(BUILD_DIR)/%.o: src/%.c | dirs
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-context_switch.o: context_switch.S
+$(BUILD_DIR)/%.o: components/%.c | dirs
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-test_v2.o: src/test_v2.c src/tcb_v2.h
+$(BUILD_DIR)/%.o: tests/%.c | dirs
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-run_v2: test_v2.o tcb_v2.o context_switch.o
-	$(CC) $(CFLAGS) -o test_v2 $^ $(LDFLAGS)
+$(BUILD_DIR)/%.o: %.S | dirs
+	$(CC) $(CFLAGS) -c -o $@ $<
 
-run: $(TARGET)
+run: all
 	./$(TARGET)
 
-clean:
-	rm -f $(OBJECTS) $(TARGET)
+kernal_test_run: dirs $(KERNAL_TEST)
+	./$(KERNAL_TEST) churn
 
-.PHONY: all run clean
+clean:
+	rm -rf $(BUILD_DIR) $(BIN_DIR)
+
+.PHONY: all run clean dirs kernal_test_run

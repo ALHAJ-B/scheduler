@@ -10,3 +10,6 @@ unified_test
 # Optional local binaries and temp outputs
 *.out
 *.exe
+
+build/
+bin/

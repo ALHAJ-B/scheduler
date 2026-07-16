@@ -78,7 +78,7 @@ gcc -Wall -Wextra -g -I../os_programs -Isrc -o scheduler_test main.c src/tcb_v2.
 For the mutex stress test:
 
 ```bash
-gcc -Wall -Wextra -g -I../os_programs -Isrc -o mutex_test mutex_test.c src/tcb_v2.c components/hal.c context_switch.S
+gcc -Wall -Wextra -g -I../os_programs -Isrc -o mutex_test tests/mutex_test.c src/tcb_v2.c components/hal.c context_switch.S
 ./mutex_test
 ```
 

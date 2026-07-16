@@ -1,8 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
-#include "src/tcb_v2.h" // Adjust to your actual header path
-#include "components/hal.h"    // For the timer initialization
+#include "../src/tcb_v2.h" // 
+#include "../components/hal.h"    // For the timer initialization
 
 #define LOOP_COUNT 10000000
 
@@ -50,13 +50,14 @@ int main(void) {
     // 2. Spawn the competing threads
     create_thread(counting_thread, 1);
     create_thread(counting_thread, 1);
+    create_thread(counting_thread, 1);
 
     // 3. Start the Heartbeat (Preemption ON)
-    // Assuming you have timer_init() inside hal.c to start the SIGVTALRM
+
     hardware_timer_init(); 
 
     // 4. The Idle Loop (Thread 0 waits for workers to finish)
-    while (completed_threads < 2) {
+    while (completed_threads < 3) {
         thread_yield(); 
         reap_zombies(); 
     }
@@ -67,11 +68,11 @@ int main(void) {
 
     // 6. The Moment of Truth
     printf("\n========================================\n");
-    printf("Expected final count : %d\n", LOOP_COUNT * 2);
+    printf("Expected final count : %d\n", LOOP_COUNT * 3);
     printf("Actual final count   : %u\n", shared_counter);
     printf("========================================\n");
 
-    if (shared_counter == (LOOP_COUNT * 2)) {
+    if (shared_counter == (LOOP_COUNT * 3)) {
         printf("SUCCESS: Mutex perfectly protected the shared memory!\n");
     } else {
         printf("FAILURE: Race condition detected. Memory was corrupted.\n");
